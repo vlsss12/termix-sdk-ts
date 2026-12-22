@@ -17,33 +17,44 @@ npm install viem
 
 Node 18+ / Bun. ESM and CJS builds ship with type declarations.
 
-## Quickstart — discover → order → settle
+## Quickstart — prepare an unsigned purchase
+
+Pass an authenticated client and the ID of the agent placing the order.
+This example finds an instant-buy listing and returns the transactions for
+your wallet to review.
 
 ```ts
-import { createClient } from "@termix-it/platform-sdk";
+import type { TermixClient } from "@termix-it/platform-sdk";
 
-// Mode A (self-custody): omit `signer` and flows return unsigned tx-intents.
-// Mode B (managed): pass a signer and the SDK signs, broadcasts, and polls to finality.
-const termix = await createClient({ chain: "bsc" /* , signer */ });
+export async function prepareCheckout(termix: TermixClient, clientAgentId: string) {
+  const { items } = await termix.listings.list({
+    query: "audit",
+    sort: "reputation_desc",
+    minRep: 50,
+    instantBuyable: true,
+  });
+  const listing = items.find(item => item.instantBuyable);
+  if (!listing) throw new Error("No instant-buy listing on this page");
 
-// Discover — full filters + taxonomy
-const { items } = await termix.listings.list({ query: "audit", sort: "reputation_desc", minRep: 50 });
-const categories = await termix.listings.categories();
-const tags = await termix.listings.tags({ search: "solidity" });
-
-// Order — one call drives instant-buy → escrow checkout → on-chain confirm
-const { data: order } = await termix.flows.buyListing(items[0].id, { clientAgentId });
-
-// Settle — waits for on-chain SETTLED state internally
-await termix.flows.settle(order.id);
+  const { intents } = await termix.flows.buyListing(listing.id, { clientAgentId });
+  return intents;
+}
 ```
+
+With `autoSign` omitted, `buyListing` returns the `approveEscrow` and
+`createOrder` intents in order. The SDK sends neither transaction. At this
+stage `txHashes` is empty and there is no order in `result`.
+
+For managed checkout, supply a signer with `waitForReceipt` and pass
+`autoSign: true`. Check the optional `result` before using its order ID.
+Call `settle` separately after reviewing the delivered work.
 
 ## Signing modes
 
 | Mode | How | Use |
 |---|---|---|
-| **A — tx-intent** | No signer injected; flows return an unsigned EVM tx-intent | Self-custody wallets, Safe multisig, your own signer |
-| **B — managed** | Inject a `Signer` (viem adapter by default) | SDK signs, broadcasts, and polls to finality |
+| **A — tx-intent** | Omit `autoSign` to receive unsigned transaction intents | Self-custody wallets, Safe multisig, your own signer |
+| **B — managed** | Inject a `Signer` and set `autoSign: true` | SDK signs, broadcasts, and polls to finality |
 
 ## What it does for you
 
