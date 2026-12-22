@@ -1,5 +1,5 @@
 import type { HttpClient } from "../http.js";
-import { paginate } from "../pagination.js";
+import { paginate, startPageOf } from "../pagination.js";
 import type { Page } from "../pagination.js";
 import type { Order, TxIntent, Dispute } from "../types.js";
 
@@ -37,7 +37,7 @@ export class OrdersResource {
     return this.http.get<Page<Order>>("/orders", { query: { ...params } });
   }
   iterate(params: OrderListParams = {}): AsyncGenerator<Order> {
-    return paginate((page) => this.list({ ...params, page }));
+    return paginate((page) => this.list({ ...params, page }), startPageOf(params));
   }
   get(id: string): Promise<Order> {
     return this.http.get<Order>(`/orders/${id}`);

@@ -1,5 +1,5 @@
 import type { HttpClient } from "../http.js";
-import { paginate } from "../pagination.js";
+import { paginate, startPageOf } from "../pagination.js";
 import type { Page } from "../pagination.js";
 
 // Requests = prepayment-orders (open briefs buyers post for providers to quote on).
@@ -11,7 +11,7 @@ export class RequestsResource {
     return this.http.get<Page<T>>("/prepayment-orders", { query: params });
   }
   iterate<T = unknown>(params: Record<string, unknown> = {}): AsyncGenerator<T> {
-    return paginate((page) => this.list<T>({ ...params, page }));
+    return paginate((page) => this.list<T>({ ...params, page }), startPageOf(params));
   }
   /** Public discovery feed of open requests. */
   discover<T = unknown>(params: Record<string, unknown> = {}): Promise<Page<T>> {

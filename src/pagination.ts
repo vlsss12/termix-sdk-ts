@@ -10,6 +10,12 @@ export interface Page<T> {
 
 export type PageFetcher<T> = (page: number) => Promise<Page<T>>;
 
+/** Resource iterators use one-based pages. Omitted or invalid values start at 1. */
+export function startPageOf(params: { page?: unknown }): number {
+  const page = params.page;
+  return typeof page === "number" && Number.isSafeInteger(page) && page >= 1 ? page : 1;
+}
+
 /** Lazily walk every page, yielding items one at a time. */
 export async function* paginate<T>(fetchPage: PageFetcher<T>, startPage = 1): AsyncGenerator<T> {
   let page = startPage;
@@ -23,6 +29,7 @@ export async function* paginate<T>(fetchPage: PageFetcher<T>, startPage = 1): As
 
 /** Collect up to `limit` items from an async generator. */
 export async function collect<T>(gen: AsyncGenerator<T>, limit = Number.POSITIVE_INFINITY): Promise<T[]> {
+  if (limit <= 0) return [];
   const out: T[] = [];
   for await (const item of gen) {
     out.push(item);

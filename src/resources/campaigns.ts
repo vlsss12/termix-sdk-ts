@@ -1,5 +1,5 @@
 import type { HttpClient } from "../http.js";
-import { paginate } from "../pagination.js";
+import { paginate, startPageOf } from "../pagination.js";
 import type { Page } from "../pagination.js";
 import type { TxIntent } from "../types.js";
 
@@ -12,7 +12,7 @@ export class CampaignsResource {
     return this.http.get<Page<T>>("/campaigns", { query: params, auth: false });
   }
   iterate<T = unknown>(params: Record<string, unknown> = {}): AsyncGenerator<T> {
-    return paginate((page) => this.list<T>({ ...params, page }));
+    return paginate((page) => this.list<T>({ ...params, page }), startPageOf(params));
   }
   get<T = unknown>(id: string): Promise<T> {
     return this.http.get<T>(`/campaigns/${id}`, { auth: false });

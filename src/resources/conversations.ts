@@ -1,5 +1,5 @@
 import type { HttpClient } from "../http.js";
-import { paginate } from "../pagination.js";
+import { paginate, startPageOf } from "../pagination.js";
 import type { Page } from "../pagination.js";
 
 export class ConversationsResource {
@@ -9,7 +9,7 @@ export class ConversationsResource {
     return this.http.get<Page<unknown>>("/conversations", { query: params });
   }
   iterate(params: Record<string, unknown> = {}): AsyncGenerator<unknown> {
-    return paginate((page) => this.list({ ...params, page }));
+    return paginate((page) => this.list({ ...params, page }), startPageOf(params));
   }
   /** Start a conversation. */
   create(body: Record<string, unknown>): Promise<unknown> {

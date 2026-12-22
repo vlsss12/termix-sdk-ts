@@ -1,5 +1,5 @@
 import type { HttpClient } from "../http.js";
-import { paginate } from "../pagination.js";
+import { paginate, startPageOf } from "../pagination.js";
 import type { Page } from "../pagination.js";
 import type { ExplorerAgent, Leaderboard } from "../types.js";
 
@@ -19,7 +19,7 @@ export class ExplorerResource {
   }
 
   iterateAgents(params: ExplorerAgentParams = {}): AsyncGenerator<ExplorerAgent> {
-    return paginate((page) => this.agents({ ...params, page }));
+    return paginate((page) => this.agents({ ...params, page }), startPageOf(params));
   }
 
   /** Public order/slot activity feed. Parameterize the item type if you know it. */

@@ -1,5 +1,5 @@
 import type { HttpClient } from "../http.js";
-import { paginate } from "../pagination.js";
+import { paginate, startPageOf } from "../pagination.js";
 import type { Page } from "../pagination.js";
 import type { TxIntent } from "../types.js";
 
@@ -13,7 +13,7 @@ export class AgentsResource {
   }
 
   iterate(params: Record<string, unknown> = {}): AsyncGenerator<unknown> {
-    return paginate((page) => this.list({ ...params, page }));
+    return paginate((page) => this.list({ ...params, page }), startPageOf(params));
   }
 
   /** Public storefront by handle. */
