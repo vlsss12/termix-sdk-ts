@@ -1,3 +1,4 @@
+import { ChainError } from "../errors.js";
 import type { Signer, TxRequest } from "./signer.js";
 
 // Default Signer adapter for viem — matches the platform frontend/admin stack
@@ -19,6 +20,8 @@ export interface ViemWalletClientLike {
 }
 
 export interface ViemPublicClientLike {
+  chain?: { id: number };
+  getChainId?(): Promise<number>;
   waitForTransactionReceipt(args: { hash: string }): Promise<unknown>;
 }
 
@@ -53,8 +56,17 @@ export function viemSigner(wallet: ViemWalletClientLike, opts: ViemSignerOptions
   };
   if (opts.publicClient) {
     const pc = opts.publicClient;
-    signer.waitForReceipt = async (hash: string): Promise<void> => {
-      await pc.waitForTransactionReceipt({ hash });
+    signer.waitForReceipt = async (hash, chainId): Promise<void> => {
+      const actual = pc.getChainId ? await pc.getChainId() : pc.chain?.id;
+      if (actual == null || actual !== chainId) {
+        throw new ChainError("Unexpected receipt chain", { hash, chainId, actual });
+      }
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      const status = (receipt as { status?: unknown } | null)?.status;
+      if (status !== "success") {
+        const message = status === "reverted" ? "Transaction reverted" : "Transaction status unknown";
+        throw new ChainError(message, { hash, chainId, status });
+      }
     };
   }
   return signer;

@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { TermixClient } from "../src/index.js";
+import { describe, it, expect, vi } from "vitest";
+import { TermixClient, viemSigner } from "../src/index.js";
 import { jsonResponse, mockFetch, mockSigner } from "./_mock.js";
 
 const base = "http://test.local/api/v1";
@@ -30,7 +30,7 @@ describe("flows.completeCheckout", () => {
         return jsonResponse({ id: "o1", status: s, budget: "10", currency: "USDC" });
       },
     });
-    const client = new TermixClient({ baseUrl: base, fetchImpl: fetch, signer: mockSigner() });
+    const client = new TermixClient({ baseUrl: base, fetchImpl: fetch, signer: mockSigner({ withReceipt: true }) });
     const res = await client.flows.completeCheckout("c1", { autoSign: true, wait: fastWait });
     expect(res.txHashes.length).toBe(2);
     expect((res.result as { id: string }).id).toBe("o1");
@@ -115,7 +115,7 @@ describe("flows.buyListing", () => {
         return jsonResponse({ id: "o9", status: s, budget: "1", currency: "USDC" });
       },
     });
-    const client = new TermixClient({ baseUrl: base, fetchImpl: fetch, signer: mockSigner() });
+    const client = new TermixClient({ baseUrl: base, fetchImpl: fetch, signer: mockSigner({ withReceipt: true }) });
     const res = await client.flows.buyListing("l1", { clientAgentId: "a1", autoSign: true, wait: fastWait });
     expect((res.result as { id: string }).id).toBe("o9");
   });
@@ -135,5 +135,98 @@ describe("flows.deliver + settle (mode B)", () => {
     const client = new TermixClient({ baseUrl: base, fetchImpl: fetch, signer: mockSigner() });
     const res = await client.flows.deliver("o1", { artifactIds: ["art1"], autoSign: true, wait: fastWait });
     expect((res.result as { status: string }).status).toBe("DELIVERED");
+  });
+});
+
+describe("checkout approval receipts", () => {
+  function setup(wait: () => Promise<unknown>, chainId = 56, createChain = 56) {
+    const receipt = vi.fn(wait);
+    const send = vi.fn(async () => "0xorder").mockResolvedValueOnce("0xapproval");
+    const signer = viemSigner({ sendTransaction: send, signMessage: async () => "" }, {
+      publicClient: { getChainId: async () => chainId, waitForTransactionReceipt: receipt },
+    });
+    const { fetch, calls } = mockFetch({
+      "POST /checkout/c1/tx-intent": ({ body }) => {
+        const { action } = body as { action: string };
+        return jsonResponse({ ...intent(action), chainId: action === "createOrder" ? createChain : 56 });
+      },
+      "POST /checkout/c1/confirm": () => jsonResponse({ ok: true }),
+      "GET /checkout/c1": () => jsonResponse({ status: "CONFIRMED" }),
+    });
+    const client = new TermixClient({ baseUrl: base, fetchImpl: fetch, signer });
+    const run = (autoSign = true) => client.flows.completeCheckout("c1", { autoSign, wait: fastWait });
+    return { run, receipt, send, calls, signer };
+  }
+
+  const success = async () => ({ status: "success" });
+  it("continues after approval on the expected chain", async () => {
+    const { run, receipt, send } = setup(success);
+    expect((await run()).txHashes).toEqual(["0xapproval", "0xorder"]);
+    expect(receipt).toHaveBeenCalledWith({ hash: "0xapproval" });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["reverted", async () => ({ status: "reverted" })],
+    ["unknown", async () => ({})],
+    ["timeout", async () => { throw new Error("timeout"); }],
+    ["RPC error", async () => { throw new Error("RPC error"); }],
+  ] as const)("stops before createOrder on %s", async (reason, wait) => {
+    const { run, calls, send } = setup(wait);
+    await expect(run()).rejects.toThrow(reason);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(calls.map(c => c.body)).toEqual([{ action: "approveEscrow" }]);
+  });
+
+  it("rejects a different receipt network before polling", async () => {
+    const { run, calls, receipt } = setup(success, 1);
+    await expect(run()).rejects.toThrow(/chain/i);
+    expect(receipt).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("rejects a create intent on another chain", async () => {
+    const { run, send } = setup(success, 56, 1);
+    await expect(run()).rejects.toThrow(/chain/i);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires receipt support before sending approval", async () => {
+    const { run, signer, send } = setup(success);
+    delete signer.waitForReceipt;
+    await expect(run()).rejects.toThrow(/receipt/i);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("uses the configured chain for both intents when the API omits it", async () => {
+    const { fetch, calls } = mockFetch({
+      "GET /config/contracts": () => jsonResponse({ chainId: 8453 }),
+      "POST /checkout/c1/tx-intent": ({ body }) =>
+        jsonResponse({ ...intent((body as { action: string }).action), chainId: undefined }),
+      "POST /checkout/c1/confirm": () => jsonResponse({ ok: true }),
+      "GET /checkout/c1": () => jsonResponse({ status: "CONFIRMED" }),
+    });
+    const signer = mockSigner({ withReceipt: true });
+    const wait = vi.spyOn(signer, "waitForReceipt");
+    const client = new TermixClient({ baseUrl: base, fetchImpl: fetch, signer });
+    const result = await client.flows.completeCheckout("c1", { autoSign: true, wait: fastWait });
+    expect(signer.sent.map(tx => tx.chainId)).toEqual([8453, 8453]);
+    expect(wait).toHaveBeenCalledWith(result.txHashes[0], 8453);
+    expect(calls.filter(c => c.path === "/config/contracts")).toHaveLength(1);
+  });
+
+  it("supports a public client that only exposes chain.id", async () => {
+    const signer = viemSigner({ sendTransaction: async () => "", signMessage: async () => "" }, {
+      publicClient: { chain: { id: 56 }, waitForTransactionReceipt: success },
+    });
+    await expect(signer.waitForReceipt!("0xapproval", 56)).resolves.toBeUndefined();
+    await expect(signer.waitForReceipt!("0xapproval", 1)).rejects.toThrow(/chain/i);
+  });
+
+  it("keeps unsigned checkout independent of the signer", async () => {
+    const { run, send, receipt } = setup(success, 1);
+    expect((await run(false)).intents.map(i => i.action)).toEqual(["approveEscrow", "createOrder"]);
+    expect(send).not.toHaveBeenCalled();
+    expect(receipt).not.toHaveBeenCalled();
   });
 });

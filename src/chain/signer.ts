@@ -17,10 +17,8 @@ export interface Signer {
   /** Broadcast a transaction and resolve the tx hash. */
   sendTransaction(tx: TxRequest): Promise<string>;
   /**
-   * Optional: wait until a tx is mined. Flows use it to order DEPENDENT txs —
-   * e.g. an ERC-20 `approveEscrow` must be mined before `createOrder` runs
-   * `transferFrom`, otherwise createOrder reverts. Provide it (viemSigner with a
-   * publicClient) whenever you use mode B for checkout.
+   * Required for managed checkout. Resolve only on success on the requested
+   * chain. Reject on revert, unknown status, chain mismatch or polling failure.
    */
   waitForReceipt?(hash: string, chainId: number): Promise<void>;
 }

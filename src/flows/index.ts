@@ -43,12 +43,16 @@ function extractIntents(resp: unknown): TxIntent[] {
 export class Flows {
   constructor(private readonly client: TermixClient) {}
 
+  private async withChainId(intent: TxIntent): Promise<TxIntent> {
+    // Some intents omit chainId. Resolve it once for both signing and receipt checks.
+    if (intent.chainId) return intent;
+    return { ...intent, chainId: (await this.client.contracts()).chainId };
+  }
+
   private async broadcast(intent: TxIntent, autoSign?: boolean): Promise<string | undefined> {
     if (!autoSign) return undefined;
     if (!this.client.signer) throw new ChainError("autoSign requires a signer on the client (mode B)");
-    // Some intents (e.g. agent mint /agents/prepare) omit chainId; fill it from config.
-    const chainId = intent.chainId || (await this.client.contracts()).chainId;
-    return broadcastIntent(this.client.signer, { ...intent, chainId });
+    return broadcastIntent(this.client.signer, await this.withChainId(intent));
   }
 
   private async safeRead<T>(read: () => Promise<T>): Promise<T | undefined> {
@@ -90,18 +94,31 @@ export class Flows {
 
   /** Drive a checkout session to a funded order: approveEscrow -> createOrder -> confirm -> poll. */
   async completeCheckout(checkoutId: string, opts: FlowOptions = {}): Promise<FlowResult<Order>> {
-    const approve = await this.client.checkout.txIntent(checkoutId, "approveEscrow");
-    const approveHash = await this.broadcast(approve, opts.autoSign);
-    // createOrder runs transferFrom — the approve MUST be mined first, or it reverts.
-    if (approveHash && this.client.signer?.waitForReceipt) {
-      await this.client.signer.waitForReceipt(approveHash, approve.chainId);
+    const approval = await this.client.checkout.txIntent(checkoutId, "approveEscrow");
+    if (!opts.autoSign) {
+      const create = await this.client.checkout.txIntent(checkoutId, "createOrder");
+      return { intents: [approval, create], txHashes: [] };
     }
-    const create = await this.client.checkout.txIntent(checkoutId, "createOrder");
-    const createHash = await this.broadcast(create, opts.autoSign);
 
+    const signer = this.client.signer;
+    if (!signer?.waitForReceipt) {
+      throw new ChainError("Managed checkout requires a signer with waitForReceipt");
+    }
+    const approve = await this.withChainId(approval);
+    const approveHash = await broadcastIntent(signer, approve);
+    // createOrder depends on the allowance being available on the same chain.
+    await signer.waitForReceipt(approveHash, approve.chainId);
+
+    const create = await this.withChainId(await this.client.checkout.txIntent(checkoutId, "createOrder"));
+    if (create.chainId !== approve.chainId) {
+      throw new ChainError("Checkout chain mismatch", {
+        approvalChainId: approve.chainId,
+        orderChainId: create.chainId,
+      });
+    }
+    const createHash = await broadcastIntent(signer, create);
     const intents = [approve, create];
-    const txHashes = [approveHash, createHash].filter((h): h is string => Boolean(h));
-    if (!createHash) return { intents, txHashes };
+    const txHashes = [approveHash, createHash];
 
     await this.client.checkout.confirm(checkoutId, createHash);
     const session = await waitFor<CheckoutSession>(
